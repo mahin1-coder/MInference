@@ -299,18 +299,20 @@ def _score_kernel(
 
 
     lo = 0
-    hi = ROUND_CTX
+    # ROUND_CTX is the stride of M and may include whole padding blocks.
+    hi = N_CTX
     qk_scale = sm_scale
     qk_scale *= 1.4426950408889634   # 1/log(2)
 
     for start_m in range(lo, hi, BLOCK_M):
         start_m = tl.multiple_of(start_m, BLOCK_M)
+        valid_m = start_m + tl.arange(0, BLOCK_M) < N_CTX
         if IS_EVEN_M:
             q = tl.load(Q_block_ptr)
+            m = tl.load(m_ptrs)
         else:
             q = tl.load(Q_block_ptr, boundary_check=(0,1), padding_option="zero")
-
-        m = tl.load(m_ptrs)
+            m = tl.load(m_ptrs, mask=valid_m, other=0.0)
 
         # calc qk
         qk = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
@@ -334,11 +336,8 @@ def _score_kernel(
         if SLIDING_WINDOW:
             p = tl.where(mask, p, 0)
 
-        if not IS_EVEN_N:
-            p = tl.where(
-                ((tl.arange(0, BLOCK_M) + start_m) < N_CTX)[:, None],
-                p, 0
-            )
+        if not IS_EVEN_M:
+            p = tl.where(valid_m[:, None], p, 0)
 
         o += tl.sum(p, axis=0)
 
