@@ -1,8 +1,11 @@
 # Copyright (c) Microsoft
 # Licensed under The MIT License [see LICENSE for details]
 
+import importlib.util
 import math
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
@@ -10,9 +13,20 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available(), "Streaming scores require CUDA")
 class TestStreamingScore(unittest.TestCase):
-    def test_query_and_key_tails(self):
-        from minference.ops import streaming_kernel as streaming
+    @classmethod
+    def setUpClass(cls):
+        # Load only this Triton kernel, without unrelated compiled extensions.
+        path = (
+            Path(__file__).resolve().parents[1] / "minference/ops/streaming_kernel.py"
+        )
+        spec = importlib.util.spec_from_file_location("_streaming_score_kernel", path)
+        cls.streaming = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = cls.streaming
+        cls.addClassCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(cls.streaming)
 
+    def test_query_and_key_tails(self):
+        streaming = self.streaming
         for q_len, k_len, block in (
             (1, 64, 64),
             (10, 128, 64),
@@ -34,8 +48,6 @@ class TestStreamingScore(unittest.TestCase):
                 torch.testing.assert_close(scores, expected)
 
     def test_unpadded_normalizers(self):
-        from minference.ops.streaming_kernel import get_score
-
         generator = torch.Generator(device="cuda").manual_seed(123)
         q = torch.randn(
             (1, 2, 65, 64), device="cuda", dtype=torch.float16, generator=generator
@@ -46,5 +58,5 @@ class TestStreamingScore(unittest.TestCase):
         logits = q.float() @ k.float().transpose(-2, -1) / math.sqrt(q.size(-1))
         m = torch.logsumexp(logits, dim=-1) * math.log2(math.e)
         expected = logits.softmax(dim=-1).sum(dim=-2)
-        scores = get_score(q, k, m, None, False)
+        scores = self.streaming.get_score(q, k, m, None, False)
         torch.testing.assert_close(scores.float(), expected, rtol=2e-3, atol=1e-4)
